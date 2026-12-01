@@ -236,6 +236,10 @@ details.more{margin:14px 0;border-top:1px solid var(--line);padding-top:6px}deta
 .fab{position:fixed;right:16px;bottom:calc(86px + var(--sb));z-index:35;display:flex;align-items:center;gap:8px;background:var(--ink);color:#fff;border:0;border-radius:999px;padding:14px 18px 14px 15px;font-weight:700;font-size:15px;box-shadow:0 10px 28px rgba(0,0,0,.3);cursor:pointer}
 .fab .fab-ic{font-size:19px;line-height:1}
 .fab.red{background:var(--red)}
+.fab2{position:fixed;right:16px;bottom:calc(150px + var(--sb));z-index:35;width:54px;height:54px;border-radius:50%;background:var(--red);color:#fff;border:0;font-size:24px;box-shadow:0 10px 28px rgba(0,0,0,.3);cursor:pointer;padding:0}
+.sa-act{display:flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0;font-size:15px}
+.sa-act.done{background:var(--greensoft);border-color:transparent}.sa-act.skipped{opacity:.5}
+.sa-act .btn{flex:none}
 .deal-staff{display:flex;gap:6px;margin-top:8px}.deal-staff .mini{background:#fff}
 .fab .fab-n{background:#fff;color:var(--ink);border-radius:999px;min-width:22px;height:22px;display:grid;place-items:center;font-size:12px;padding:0 6px}
 main.wrap{padding-bottom:70px}
@@ -350,6 +354,13 @@ function friendly(e, who) {
 }
 
 /* ---------------- data: Supabase ---------------- */
+async function fnError(error, fallback) {
+  let msg = fallback;
+  const r = error && error.context, code = r && r.status ? ' (code ' + r.status + ')' : ' (no connection)';
+  try { const b = await r.json(); if (b && b.error) msg = b.error; else msg += code + ((b && (b.message || b.msg)) ? ': ' + (b.message || b.msg) : ''); }
+  catch (e) { msg += code; }
+  return new Error(msg);
+}
 function supaApi(sb) {
   const T = r => { if (r.error) throw new Error(r.error.message); return r.data; };
   return {
@@ -422,13 +433,12 @@ function supaApi(sb) {
     async rewardsSummary(uid) { return T(await sb.rpc('rewards_summary', { uid })); },
     async aiOrder(text, current) {
       const { data, error } = await sb.functions.invoke(CFG.AI_FUNCTION || 'order-ai', { body: { text, current } });
-      if (error) {
-        let msg = 'The order assistant isn’t available right now. Add items from the menu instead.';
-        const r = error.context, code = r && r.status ? ' (code ' + r.status + ')' : ' (no connection)';
-        try { const b = await r.json(); if (b && b.error) msg = b.error; else msg += code + ((b && (b.message || b.msg)) ? ': ' + (b.message || b.msg) : ''); }
-        catch (e) { msg += code; }
-        throw new Error(msg);
-      }
+      if (error) throw await fnError(error, 'The order assistant isn’t available right now. Add items from the menu instead.');
+      return data;
+    },
+    async staffAi(text, history) {
+      const { data, error } = await sb.functions.invoke(CFG.AI_FUNCTION || 'order-ai', { body: { mode: 'staff', text, history } });
+      if (error) throw await fnError(error, 'The staff assistant isn’t available right now.');
       return data;
     },
     async findCustomers(q) { return T(await sb.rpc('staff_find_customers', { q })) || []; },
@@ -632,6 +642,18 @@ function demoApi() {
       const b = balance(uid); if (b) db.visits.push({ id: nid(), user_id: uid, source: 'adjust', points: -b, amount: null, note: 'Reset by Omega', created_at: now() });
       save();
     },
+    async staffAi(text) {
+      const t = text.toLowerCase(), acts = [];
+      let it = null, sc = 0;
+      db.items.forEach(i => { const v = i.name.toLowerCase().split(/\s+/).filter(w => w.length > 2 && t.includes(w)).length; if (v > sc) { sc = v; it = i; } });
+      if (/sold out|out of|\b86\b/.test(t) && it) acts.push({ type: 'set_item_stock', item_id: it.id, available: false });
+      else if (/back in stock|in stock/.test(t) && it) acts.push({ type: 'set_item_stock', item_id: it.id, available: true });
+      else if (/deal|blowout|markdown/.test(t)) {
+        const m = t.match(/\$\s?(\d+(?:\.\d{1,2})?)/) || t.match(/(\d+(?:\.\d{1,2})?)\s*(?:dollars|bucks)/);
+        if (m) acts.push({ type: 'post_deal', item_id: it ? it.id : null, title: it ? it.name : 'Blowout deal', price: +m[1], ends_at: Object.assign({}, DEF, db.settings).close_time, notify: true });
+      }
+      return { reply: acts.length ? 'Preview mode: here’s my best guess. Tap “Do it” to confirm.' : 'Preview mode: once it’s connected, I can answer questions and handle much more.', actions: acts };
+    },
     async savePush() {}, kick() {}, live() {}
   };
 }
@@ -674,7 +696,8 @@ const S = {
   myOrders: [], allOrders: [], ideas: [], notifs: [], staffEmails: [], customerCount: null,
   ownerTab: 'orders', staffOpen: false, sheet: null,
   rewards: null, custQ: '', custResults: null,
-  aiChat: [], aiSaid: [], aiUndo: null
+  aiChat: [], aiSaid: [], aiUndo: null,
+  sa: { chat: [], actions: [] }
 };
 const ST = () => Object.assign({}, DEF, S.data.settings || {});
 const isStaff = () => !!S.profile && ['owner', 'master', 'employee'].includes(S.profile.role);
@@ -723,7 +746,7 @@ function findRef(k, id) { return k === 'deal' ? S.data.deals.find(x => x.id === 
 
 /* ---------------- loading ---------------- */
 let knownOrders = null, knownNotifs = null;
-async function refreshPublic() { try { S.data = await api.loadPublic(); } catch (e) { console.warn(e); } renderMain(); }
+async function refreshPublic() { try { S.data = await api.loadPublic(); } catch (e) { console.warn(e); } renderMain(true); }
 async function refreshUser() {
   const jobs = [
     api.notifications().then(n => { S.notifs = n || []; }),
@@ -751,7 +774,7 @@ async function refreshUser() {
     }
   }
   knownNotifs = new Set(S.notifs.map(n => n.id));
-  renderMain();
+  renderMain(true);
 }
 async function refreshStaffOpen() { try { S.staffOpen = await api.staffSignupOpen(); } catch (e) { S.staffOpen = false; } }
 async function setUser(u, force) {
@@ -841,18 +864,46 @@ function toast(msg, act) {
 }
 
 /* ---------------- rendering ---------------- */
-function renderMain() {
+const editingIn = id => { const a = document.activeElement; return !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'checkbox' && a.type !== 'radio' && !!a.closest('#' + id); };
+function captureForms(root) {
+  const vals = [];
+  root.querySelectorAll('form[data-f] [name]').forEach(el => {
+    if (['file', 'hidden', 'submit', 'button'].includes(el.type)) return;
+    const f = el.closest('form[data-f]').dataset.f;
+    if (f === S.skipCapture) return;
+    if (el.type === 'checkbox' || el.type === 'radio') { if (el.checked !== el.defaultChecked) vals.push({ f, n: el.name, v: el.value, c: el.checked, cb: true }); }
+    else if (el.tagName === 'SELECT') { const def = [...el.options].find(o => o.defaultSelected); if (!def || def.value !== el.value) vals.push({ f, n: el.name, v: el.value }); }
+    else if (el.value !== el.defaultValue) vals.push({ f, n: el.name, v: el.value });
+  });
+  return vals;
+}
+function restoreForms(root, vals) {
+  vals.forEach(x => {
+    const form = root.querySelector(`form[data-f="${x.f}"]`); if (!form) return;
+    const els = [...form.elements].filter(e => e.name === x.n);
+    if (x.cb) { const el = els.find(e => e.value === x.v); if (el) el.checked = x.c; return; }
+    const el = els[0]; if (!el) return;
+    if (el.tagName === 'SELECT' && ![...el.options].some(o => o.value === x.v)) return;
+    el.value = x.v;
+  });
+}
+document.addEventListener('focusout', () => setTimeout(() => { if (S.pendingRender && !editingIn('app')) renderMain(); }, 80));
+function renderMain(bg) {
+  if (bg === true && editingIn('app')) { S.pendingRender = true; return; }
+  S.pendingRender = false;
   const root = document.getElementById('app');
+  const kept = S.loaded && !S.error ? captureForms(root) : [];
   if (S.error) { root.innerHTML = `<div class="wrap empty" style="padding-top:80px"><img src="logo.png" alt="Omega" style="width:200px;margin:0 auto 20px"><p>${esc(S.error)}</p><button class="btn" data-a="reload">Try again</button></div>`; return; }
   if (!S.loaded) return;
   if (S.qr) { root.innerHTML = viewQR(); return; }
   const y = window.scrollY;
   const views = { home: viewHome, order: viewOrder, rewards: viewRewards, ideas: viewIdeas, owner: viewOwner };
   const fab = isStaff()
-    ? (S.tab !== 'owner' ? `<button class="fab red" data-a="dealForm" aria-label="Post a blowout deal"><span class="fab-ic">🔥</span><span>Post a deal</span></button>` : '')
+    ? (S.tab === 'order' ? '' : `<button class="fab" data-a="saOpen" aria-label="Staff assistant"><span class="fab-ic">✨</span><span>Assistant</span></button>${S.tab !== 'owner' ? '<button class="fab2" data-a="dealForm" aria-label="Post a blowout deal">🔥</button>' : ''}`)
     : S.tab !== 'order' && ST().ordering_open !== false
       ? `<button class="fab" data-a="aiOpen" aria-label="Order by talking or typing"><span class="fab-ic">🎤</span><span>${S.cart.length ? 'My order' : 'Say your order'}</span>${S.cart.length ? `<span class="fab-n">${cartCount()}</span>` : ''}</button>` : '';
   root.innerHTML = header() + banners() + `<main class="wrap">${(views[S.tab] || viewHome)()}</main>` + fab + tabs();
+  restoreForms(root, kept);
   window.scrollTo(0, y);
 }
 function header() {
@@ -1227,7 +1278,63 @@ function viewQR() {
 }
 
 /* ---------------- sheets ---------------- */
+const SA_OWNER_ONLY = ['set_item_price', 'add_special', 'toggle_special', 'set_announcement', 'set_ordering', 'add_menu_item'];
+const saAllowed = a => isOwner() || !SA_OWNER_ONLY.includes(a.type);
+function saLabel(a) {
+  const it = a.item_id && findRef('item', a.item_id), d = a.deal_id && S.data.deals.find(x => x.id === a.deal_id),
+    sp = a.special_id && S.data.specials.find(x => x.id === a.special_id), o = a.order_id && S.allOrders.find(x => x.id === a.order_id),
+    c = a.category_id && S.data.categories.find(x => x.id === a.category_id);
+  switch (a.type) {
+    case 'post_deal': return `🔥 Post deal: ${a.title || (it && it.name) || 'Deal'} ${money(a.price)}${isNum(a.was_price) ? ` (was ${money(a.was_price)})` : ''} until ${hmLabel(a.ends_at || ST().close_time)}${isNum(a.qty_left) ? `, ${a.qty_left} left` : ''}${a.notify === false ? '' : ' · alerts customers'}`;
+    case 'end_deal': return `End deal: ${d ? d.title : 'deal'}`;
+    case 'set_item_stock': return `${a.available ? '✅ Back in stock' : '🚫 Sold out'}: ${it ? it.name : 'item'}`;
+    case 'set_item_price': return `💲 New price: ${it ? it.name : 'item'} → ${money(a.price)}`;
+    case 'add_special': return `⭐ Add special: ${a.title}${isNum(a.price) ? ' ' + money(a.price) : ''} · ${daysLabel(a.days)}`;
+    case 'toggle_special': return `${a.active ? 'Show' : 'Hide'} special: ${sp ? sp.title : 'special'}`;
+    case 'set_announcement': return a.text ? `📣 Banner: “${a.text}”` : '📣 Remove the banner';
+    case 'set_ordering': return [typeof a.ordering_open === 'boolean' ? `Order ahead ${a.ordering_open ? 'ON' : 'OFF'}` : '', typeof a.catering_open === 'boolean' ? `Catering ${a.catering_open ? 'ON' : 'OFF'}` : ''].filter(Boolean).join(' · ');
+    case 'order_status': return `${({ accepted: '✅ Accept', ready: '🥪 Mark ready', done: '✔️ Picked up', declined: '✖️ Decline' })[a.status] || a.status}: ${o ? o.name + (o.kind === 'catering' ? ' (catering)' : '') : 'order'}${a.note ? ` · “${a.note}”` : ''}`;
+    case 'add_menu_item': return `➕ Add to menu: ${a.name} ${money(a.price)}${c ? ' in ' + c.name : ''}`;
+  }
+  return a.type;
+}
+async function saRun(a) {
+  const st = ST();
+  switch (a.type) {
+    case 'post_deal': {
+      const ends = hm2date(a.ends_at || st.close_time); if (ends <= new Date()) throw new Error('That end time already passed.');
+      const it = a.item_id ? findRef('item', a.item_id) : null;
+      await api.save('deals', { title: a.title || (it && it.name) || 'Blowout deal', description: a.description || null, price: toNum(a.price),
+        was_price: isNum(a.was_price) ? +a.was_price : (it ? optPrice(it, null) : null), qty_left: isNum(a.qty_left) ? +a.qty_left : null,
+        ends_at: ends.toISOString(), photo_url: (it && it.photo_url) || null, menu_item_id: it ? it.id : null, active: true, notify: a.notify !== false });
+      if (a.notify !== false) api.kick(); break;
+    }
+    case 'end_deal': await api.save('deals', { id: a.deal_id, active: false }); break;
+    case 'set_item_stock': await api.save('menu_items', { id: a.item_id, available: !!a.available }); break;
+    case 'set_item_price': await api.save('menu_items', { id: a.item_id, price: toNum(a.price) }); break;
+    case 'add_special': await api.save('specials', { title: a.title, description: a.description || null, price: isNum(a.price) ? +a.price : null, days: a.days || [], active: true, sort: S.data.specials.length * 10 }); break;
+    case 'toggle_special': await api.save('specials', { id: a.special_id, active: !!a.active }); break;
+    case 'set_announcement': await api.saveSettings(Object.assign({}, st, { announcement: a.text || '' })); break;
+    case 'set_ordering': { const ch = {}; if (typeof a.ordering_open === 'boolean') ch.ordering_open = a.ordering_open; if (typeof a.catering_open === 'boolean') ch.catering_open = a.catering_open; await api.saveSettings(Object.assign({}, st, ch)); break; }
+    case 'order_status': await api.setOrder(a.order_id, Object.assign({ status: a.status }, a.note ? { staff_note: a.note } : {})); break;
+    case 'add_menu_item': await api.save('menu_items', { name: a.name, category_id: a.category_id || null, price: toNum(a.price), description: a.description || null, options: [], available: true, hidden: false, sort: (S.data.items.reduce((m, x) => Math.max(m, x.sort || 0), 0)) + 10 }); break;
+    default: throw new Error('I can’t do that one yet.');
+  }
+}
 const SHEETS = {
+  staffai() {
+    const sa = S.sa, pending = sa.actions.filter(a => a.status === 'pending' && saAllowed(a)).length;
+    const chips = [['🔥 Post a deal', '__deal'], ['📋 What’s waiting?', 'What orders are waiting on us right now?'], ['🚫 Sold out…', 'We’re out of '], ['📊 Today so far', 'How are we doing today? Orders and top items.']];
+    return `<div class="ai-sheet"><div class="ai-head"><div class="ai-ic">✨</div><div class="grow"><b>Staff assistant</b><div class="sub small">Say or type what you need, like “Greek salad blowout $6 until 3, 4 left,” “we’re out of tuna,” or “accept Dana’s order.” Nothing changes until you tap Do it.</div></div></div>
+      <div class="chips wrapc" style="margin-top:12px">${chips.map(([l, v]) => `<button type="button" class="chip" data-a="saChip" data-v="${esc(v)}">${esc(l)}</button>`).join('')}</div>
+      ${sa.chat.length ? `<div class="bubs">${sa.chat.slice(-6).map(m => `<div class="bub ${m.who}">${esc(m.t)}</div>`).join('')}</div>` : ''}
+      ${sa.actions.length ? `<div>${sa.actions.map((a, i) => `<div class="sa-act ${a.status}"><div class="grow">${esc(saLabel(a))}${a.err ? `<div class="err" style="margin:4px 0 0">${esc(a.err)}</div>` : ''}</div>
+          ${a.status === 'pending' ? (saAllowed(a) ? `<button class="btn sm green" data-a="saDo" data-i="${i}">Do it</button><button class="mini" data-a="saSkip" data-i="${i}">Skip</button>` : '<span class="pill grey">Owner only</span>')
+            : a.status === 'done' ? '<span class="pill green">Done ✓</span>' : '<span class="pill grey">Skipped</span>'}</div>`).join('')}
+        ${pending > 1 ? '<button class="btn block green" data-a="saAll">Do all</button>' : ''}</div>` : ''}
+      <form data-f="sa"><div class="ai-in"><textarea name="text" rows="2" maxlength="800" placeholder="What do you need?"></textarea><button type="button" class="mic" data-a="mic" aria-label="Talk">🎤</button></div>
+        <button class="btn block" style="margin-top:10px">Send</button><p class="err" hidden></p></form></div>`;
+  },
   ai() {
     const { total } = cartTotal();
     return aiPanel(true) + (S.cart.length ? `<div class="sec-h" style="margin-top:18px"><h3 style="margin:0">Your order</h3><span class="label">${cartCount()} item${cartCount() === 1 ? '' : 's'}</span></div>
@@ -1476,6 +1583,24 @@ const A = {
     } catch (e) { recog = null; el.classList.remove('rec'); ta.focus(); toast('Tap the 🎤 on your keyboard to talk.'); }
   },
   aiUndo() { if (!S.aiUndo) return; S.cart = S.aiUndo; S.aiUndo = null; S.aiChat.push({ who: 'ai', t: 'Undone. Your order is back to how it was.' }); saveCart(); renderMain(); if (S.sheet && S.sheet.type === 'ai') renderSheet(); },
+  saOpen() { openSheet({ type: 'staffai' }); },
+  saChip(el) {
+    if (el.dataset.v === '__deal') return openSheet({ type: 'deal' });
+    const ta = document.querySelector('.sheet form[data-f=sa] textarea'); if (!ta) return;
+    ta.value = el.dataset.v; if (/ $/.test(el.dataset.v)) ta.focus(); else ta.form.requestSubmit ? ta.form.requestSubmit() : ta.form.querySelector('button:not([type=button])').click();
+  },
+  async saDo(el) {
+    const a = S.sa.actions[+el.dataset.i]; if (!a || a.status !== 'pending') return;
+    el.disabled = true;
+    try { await saRun(a); a.status = 'done'; a.err = null; } catch (e) { a.err = e.message; }
+    await Promise.all([refreshPublic(), refreshUser()]); if (S.sheet && S.sheet.type === 'staffai') renderSheet();
+  },
+  saSkip(el) { const a = S.sa.actions[+el.dataset.i]; if (a) { a.status = 'skipped'; renderSheet(); } },
+  async saAll(el) {
+    el.disabled = true;
+    for (const a of S.sa.actions) { if (a.status !== 'pending' || !saAllowed(a)) continue; try { await saRun(a); a.status = 'done'; a.err = null; } catch (e) { a.err = e.message; } }
+    await Promise.all([refreshPublic(), refreshUser()]); if (S.sheet && S.sheet.type === 'staffai') renderSheet();
+  },
   aiOpen() {
     openSheet({ type: 'ai' });
     const ta = document.querySelector('.sheet textarea[name=text]'); if (ta && !S.cart.length) ta.focus();
@@ -1604,7 +1729,14 @@ const A = {
 
 /* ---------------- forms ---------------- */
 const F = {
-  async ai(fd) {
+  async sa(fd) {
+    const text = String(fd.get('text') || '').trim(); if (!text) throw new Error('Tell me what you need.');
+    const res = await api.staffAi(text, S.sa.chat.slice(-6));
+    S.sa.chat.push({ who: 'me', t: text }, { who: 'ai', t: res.reply || 'Okay.' });
+    S.sa.actions = (res.actions || []).map(a => Object.assign({ status: 'pending' }, a));
+    renderSheet(); const b = document.querySelector('.sheet .bubs'); if (b) b.scrollTop = b.scrollHeight;
+  },
+  async ai(fd, form) {
     if (!S.user) return A.auth();
     const text = String(fd.get('text') || '').trim(); if (!text) throw new Error('Say or type what you’d like.');
     const code = { item: 'I', special: 'S', deal: 'D' };
@@ -1620,6 +1752,7 @@ const F = {
     S.aiChat.push({ who: 'me', t: text }, { who: 'ai', t: res.reply || 'Got it.' });
     if ((res.not_found || []).length) S.aiChat.push({ who: 'ai warn', t: res.not_found.join(' · ') });
     S.aiSaid.push(text);
+    form.reset();
     renderMain();
     if (S.sheet && S.sheet.type === 'ai') { renderSheet(); const b = document.querySelector('.sheet .bubs'); if (b) b.scrollTop = b.scrollHeight; }
   },
@@ -1699,7 +1832,7 @@ const F = {
     toast('Order sent! We’ll let you know when it’s accepted.', pushOn() || isStaff() ? null : { label: 'Get alerts', a: 'push' });
     const el = document.getElementById('myorders'); if (el) el.scrollIntoView({ behavior: 'smooth' });
   },
-  async catering(fd) {
+  async catering(fd, form) {
     if (!S.user) return A.auth();
     const when = new Date(fd.get('date') + 'T' + fd.get('time'));
     if (isNaN(when) || when < new Date()) throw new Error('Pick a date and time in the future.');
@@ -1713,6 +1846,7 @@ const F = {
       delivery: fd.get('delivery') === '1', headcount: hc, pickup_at: when.toISOString(), notes: notes || null,
       items: use ? S.cart.map(lineOut) : [], est_total: use ? Math.round(cartTotal().total * 100) / 100 : 0 });
     if (use) { S.cart = []; saveCart(); }
+    form.reset();
     await refreshUser();
     toast('Catering request sent! We’ll confirm with a notification.', pushOn() || isStaff() ? null : { label: 'Get alerts', a: 'push' });
     const el = document.getElementById('myorders'); if (el) el.scrollIntoView({ behavior: 'smooth' });
@@ -1805,6 +1939,7 @@ const C = {
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-a]'); if (!el) return;
   const fn = A[el.dataset.a]; if (!fn) return;
+  const ae = document.activeElement; if (ae && ae !== el && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && el.dataset.a !== 'mic') ae.blur();
   if (el.tagName === 'A') e.preventDefault();
   if (el.closest('#toast')) document.getElementById('toast').className = 'toast';
   fn(el, e);
@@ -1812,12 +1947,17 @@ document.addEventListener('click', e => {
 document.addEventListener('submit', async e => {
   const form = e.target.closest('form[data-f]'); if (!form) return;
   e.preventDefault();
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   const fn = F[form.dataset.f]; if (!fn) return;
-  const btn = form.querySelector('button:not([type=button])'), err = form.querySelector('.err');
+  const btn = form.querySelector('button:not([type=button])'), err = form.querySelector('.err'), inMain = !!form.closest('#app'), fname = form.dataset.f;
   const label = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = 'One sec…'; }
   if (err) err.hidden = true;
-  try { await fn(new FormData(form), form); }
+  try {
+    await fn(new FormData(form), form);
+    // after a successful save, show what was saved (not what was typed)
+    if (inMain && document.querySelector(`#app form[data-f="${fname}"]`)) { S.skipCapture = fname; renderMain(); S.skipCapture = null; }
+  }
   catch (x) { console.error(x); if (err && form.isConnected) { err.textContent = x.message || 'Something went wrong.'; err.hidden = false; } else toast(x.message || 'Something went wrong.'); }
   finally { if (btn && form.isConnected) { btn.disabled = false; btn.textContent = label; } }
 });
