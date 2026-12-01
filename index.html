@@ -71,6 +71,10 @@ h3{font-size:18px;margin:0 0 6px}
 .chips.sticky{position:sticky;top:calc(65px + var(--st));z-index:10;background:#fff;margin:0 -16px;padding:10px 16px;border-bottom:1px solid var(--line)}
 .chip{flex:none;border:1px solid var(--line);background:#fff;border-radius:999px;padding:7px 14px;font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap}
 .chip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.otabs{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:6px;padding:10px 0 12px}
+.otabs .chip{padding:9px 2px;font-size:13px;text-align:center;display:flex;align-items:center;justify-content:center;min-width:0;overflow:hidden}
+.otabs .cnt{margin-left:3px;min-width:16px;height:16px;font-size:10px;padding:0 4px}
+.otabs .qrc{border-style:dashed}
 .cnt{display:inline-grid;place-items:center;min-width:18px;height:18px;border-radius:9px;background:var(--red);color:#fff;font-size:11px;margin-left:4px;padding:0 5px}
 .cat{scroll-margin-top:135px}
 .cat-h{margin:22px 0 2px}
@@ -1146,7 +1150,8 @@ function viewOwner() {
     .filter(([k]) => own || ['orders', 'rewards', 'deals', 'menu'].includes(k));
   if (!t.some(x => x[0] === S.ownerTab)) S.ownerTab = 'orders';
   const v = { orders: oOrders, rewards: oRewards, deals: oDeals, specials: oSpecials, menu: oMenu, ideas: oIdeas, settings: oSettings }[S.ownerTab] || oOrders;
-  return `<div class="chips">${t.map(([k, l, b]) => `<button class="chip ${S.ownerTab === k ? 'on' : ''}" data-a="otab" data-v="${k}">${l}${b ? `<span class="cnt">${b}</span>` : ''}</button>`).join('')}</div>${v()}`;
+  const n = t.length + 1, cols = n <= 4 ? n : n <= 6 ? 3 : 4;
+  return `<div class="otabs" style="--n:${cols}">${t.map(([k, l, b]) => `<button class="chip ${S.ownerTab === k ? 'on' : ''}" data-a="otab" data-v="${k}">${l}${b ? `<span class="cnt">${b}</span>` : ''}</button>`).join('')}<button class="chip qrc" data-a="qr">QR code</button></div>${v()}`;
 }
 function oOrders() {
   const all = S.allOrders, today = new Date();
