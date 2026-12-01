@@ -150,6 +150,24 @@ textarea{resize:vertical}
 .mini{border:1px solid var(--line);background:#fff;border-radius:8px;min-width:32px;height:32px;cursor:pointer;font-size:13px;padding:0 8px;font-weight:600}
 .stock{border:0;border-radius:999px;padding:7px 11px;font-size:12.5px;font-weight:700;background:var(--greensoft);color:var(--green);cursor:pointer;white-space:nowrap;flex:none}
 .stock.out{background:var(--redsoft);color:var(--red)}
+.vh{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none}
+.mphoto{position:relative;width:44px;height:44px;flex:none;border-radius:10px;border:1px dashed #cfcfcf;display:grid;place-items:center;font-size:18px;cursor:pointer;overflow:hidden;background:var(--soft)}
+.mphoto img{width:100%;height:100%;object-fit:cover}
+.mphoto.busy{opacity:.4}
+.mfind{margin:10px 0 2px}.mfind input{width:100%;border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-size:16px;background:#fff}
+.soldout{border-color:#f3c4c4;background:#fff7f7;margin-top:12px}
+.so-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.so{border:1px solid #f0caca;background:#fff;border-radius:999px;padding:6px 10px;font-size:13px;font-weight:600;cursor:pointer}
+.so span{color:var(--green);font-weight:700;margin-left:4px}
+.line.gone b{text-decoration:line-through;color:var(--sub)}
+.stats3{display:grid;grid-template-columns:1fr 1fr;gap:10px}.stats3 .card{margin:0 0 12px;padding:12px 14px}.stats3 b{display:block;font-size:22px;margin-top:2px}
+.sellers{list-style:none;padding:0;margin:0}
+.sellers li{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--line)}
+.sellers .rk{width:24px;height:24px;border-radius:50%;background:var(--soft);display:grid;place-items:center;font-size:12px;font-weight:700;flex:none;margin-top:1px}
+.sellers li:nth-child(-n+3) .rk{background:var(--ink);color:#fff}
+.bar{height:6px;background:var(--soft);border-radius:3px;margin:6px 0 4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--red);border-radius:3px}
+.sales-seg{margin-top:8px}.sales-seg button{padding:9px 4px;font-size:13.5px}
+@media (max-width:359px){.otabs{grid-template-columns:repeat(3,minmax(0,1fr))!important}}
 .tgl{position:relative;width:46px;height:28px;flex:none}
 .tgl input{opacity:0;width:0;height:0;position:absolute}
 .tgl span{position:absolute;inset:0;background:#d6d6d6;border-radius:14px;transition:.2s;cursor:pointer}
@@ -435,6 +453,11 @@ function supaApi(sb) {
     async customerCount() { const r = await sb.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'customer'); return r.count; },
     async savePush(sub) { T(await sb.rpc('save_push_sub', { s: sub })); },
     async rewardsSummary(uid) { return T(await sb.rpc('rewards_summary', { uid })); },
+    async bestSellers(since) {
+      const { data, error } = await sb.rpc('best_sellers', { p_since: since });
+      if (error) throw new Error(/best_sellers|function|schema cache/i.test(error.message) ? 'Run “10 - Staff menu + best sellers” in the Supabase SQL Editor to turn this on.' : error.message);
+      return data || [];
+    },
     async aiOrder(text, current) {
       const { data, error } = await sb.functions.invoke(CFG.AI_FUNCTION || 'order-ai', { body: { text, current } });
       if (error) throw await fnError(error, 'The order assistant isn’t available right now. Add items from the menu instead.');
@@ -596,6 +619,14 @@ function demoApi() {
     async removeStaffEmail(email) { db.staff = db.staff.filter(s => s.email !== email || s.locked); const u = db.users.find(x => x.email === email); if (u) u.role = 'customer'; save(); },
     async customerCount() { return db.users.filter(u => u.role === 'customer').length; },
     async rewardsSummary(uid) { return JSON.parse(JSON.stringify(summary(uid))); },
+    async bestSellers(since) {
+      const m = new Map();
+      db.orders.filter(o => !['declined', 'cancelled'].includes(o.status) && (!since || o.created_at >= since)).forEach(o => (o.items || []).forEach(i => {
+        if (!i || !i.name) return; const r = m.get(i.name) || { name: i.name, qty: 0, revenue: 0, ids: new Set() };
+        r.qty += +i.qty || 1; r.revenue += (+i.price || 0) * (+i.qty || 1); r.ids.add(o.id); m.set(i.name, r);
+      }));
+      return [...m.values()].map(r => ({ name: r.name, qty: r.qty, revenue: Math.round(r.revenue * 100) / 100, orders: r.ids.size })).sort((a, b) => b.qty - a.qty || b.revenue - a.revenue);
+    },
     async aiOrder(text, current) {
       const NUM = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
       const list = db.items.filter(i => !i.hidden), out = current.map(l => Object.assign({}, l)), nf = [];
@@ -908,6 +939,7 @@ function renderMain(bg) {
       ? `<button class="fab" data-a="aiOpen" aria-label="Order by talking or typing"><span class="fab-ic">🎤</span><span>${S.cart.length ? 'My order' : 'Say your order'}</span>${S.cart.length ? `<span class="fab-n">${cartCount()}</span>` : ''}</button>` : '';
   root.innerHTML = header() + banners() + `<main class="wrap">${(views[S.tab] || viewHome)()}</main>` + fab + tabs();
   restoreForms(root, kept);
+  const mf = root.querySelector('[data-filter=menu]'); if (mf && mf.value) filterMenu(mf);
   window.scrollTo(0, y);
 }
 function header() {
@@ -1052,7 +1084,8 @@ function cartLine(c) {
   const optHtml = pick ? `<div><select data-ch="cartOpt" data-key="${esc(c.key)}" class="${c.option ? '' : 'need'}" aria-label="Choice">${c.option ? '' : '<option value="">Choose…</option>'}${opts.map(o => `<option value="${esc(o.label)}" ${o.label === c.option ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></div>`
     : c.option ? ` <span class="sub">(${esc(c.option)})</span>` : '';
   const det = lineDetails(c);
-  return `<div class="line"><div class="grow"><b>${c.qty}× ${esc(c.name)}</b>${c.k === 'deal' ? ' <span class="pill red">Deal</span>' : ''}${det ? `<div class="sub small">${esc(det)}</div>` : ''}${optHtml}${c.note ? `<div class="knote">→ ${esc(capFirst(c.note))}</div>` : ''}</div>
+  const gone = c.k === 'item' && r && (!r.available || r.hidden);
+  return `<div class="line${gone ? ' gone' : ''}"><div class="grow"><b>${c.qty}× ${esc(c.name)}</b>${c.k === 'deal' ? ' <span class="pill red">Deal</span>' : ''}${gone ? ' <span class="pill red">Sold out — tap − to remove</span>' : ''}${det ? `<div class="sub small">${esc(det)}</div>` : ''}${optHtml}${c.note ? `<div class="knote">→ ${esc(capFirst(c.note))}</div>` : ''}</div>
     <div class="qty sm"><button data-a="cq" data-key="${esc(c.key)}" data-d="-1" aria-label="Less">−</button><span>${c.qty}</span><button data-a="cq" data-key="${esc(c.key)}" data-d="1" aria-label="More">+</button></div>
     <div class="line-p">${isNum(linePrice(c)) ? money(linePrice(c) * c.qty) : ''}</div></div>`;
 }
@@ -1146,11 +1179,11 @@ function viewIdeas() {
 function viewOwner() {
   if (!isStaff()) return '';
   const own = isOwner();
-  const t = [['orders', 'Orders', newOrderCount()], ['rewards', 'Rewards'], ['deals', 'Deals'], ['specials', 'Specials'], ['menu', 'Menu'], ['ideas', 'Ideas'], ['settings', 'Settings']]
+  const t = [['orders', 'Orders', newOrderCount()], ['rewards', 'Rewards'], ['deals', 'Deals'], ['specials', 'Specials'], ['menu', 'Menu'], ['sales', 'Sales'], ['ideas', 'Ideas'], ['settings', 'Settings']]
     .filter(([k]) => own || ['orders', 'rewards', 'deals', 'menu'].includes(k));
   if (!t.some(x => x[0] === S.ownerTab)) S.ownerTab = 'orders';
-  const v = { orders: oOrders, rewards: oRewards, deals: oDeals, specials: oSpecials, menu: oMenu, ideas: oIdeas, settings: oSettings }[S.ownerTab] || oOrders;
-  const n = t.length + 1, cols = n <= 4 ? n : n <= 6 ? 3 : 4;
+  const v = { orders: oOrders, rewards: oRewards, deals: oDeals, specials: oSpecials, menu: oMenu, sales: oSales, ideas: oIdeas, settings: oSettings }[S.ownerTab] || oOrders;
+  const n = t.length + 1, cols = n <= 5 ? n : n <= 6 ? 3 : n <= 8 ? 4 : 5;
   return `<div class="otabs" style="--n:${cols}">${t.map(([k, l, b]) => `<button class="chip ${S.ownerTab === k ? 'on' : ''}" data-a="otab" data-v="${k}">${l}${b ? `<span class="cnt">${b}</span>` : ''}</button>`).join('')}<button class="chip qrc" data-a="qr">QR code</button></div>${v()}`;
 }
 function oOrders() {
@@ -1225,14 +1258,67 @@ function oSpecials() {
 }
 function oMenu() {
   const groups = menuGroups(true), own = isOwner();
-  return `${own ? '<div class="row gap" style="margin-top:6px"><button class="btn grow" data-a="itemForm">+ Add item</button><button class="btn ghost" data-a="catForm">+ Category</button></div>' : ''}
-    <p class="sub small">${own ? 'Tap an item to edit it. ' : ''}“In stock / Sold out” flips instantly.</p>
-    ${groups.length ? groups.map((g, gi) => `<div class="row between acat"><span class="label">${esc(g.c.name)}</span>${g.c.id && own ? `<div class="row gap">
+  const out = S.data.items.filter(i => !i.available && !i.hidden);
+  return `<div class="row gap" style="margin-top:6px"><button class="btn grow" data-a="itemForm">+ Add item</button>${own ? '<button class="btn ghost" data-a="catForm">+ Category</button>' : ''}</div>
+    ${out.length ? `<div class="card soldout"><div class="row between"><b>🚫 Sold out right now (${out.length})</b><button class="btn sm ghost" data-a="allIn">All back in stock</button></div>
+      <div class="so-list">${out.map(i => `<button class="so" data-a="avail" data-id="${i.id}">${esc(i.name)} <span>Back in stock</span></button>`).join('')}</div></div>` : ''}
+    <form data-f="menuFind" class="mfind"><input type="search" name="q" data-filter="menu" placeholder="Find an item…" autocomplete="off" enterkeyhint="search"></form>
+    <p class="sub small">Tap an item to edit it. 📷 adds a photo. “In stock / Sold out” flips instantly — customers can’t order sold-out items.</p>
+    ${groups.length ? groups.map((g, gi) => `<div class="mgrp"><div class="row between acat"><span class="label">${esc(g.c.name)}</span>${g.c.id && own ? `<div class="row gap">
         <button class="mini" data-a="catMove" data-id="${g.c.id}" data-d="-1" aria-label="Move up" ${gi === 0 ? 'disabled' : ''}>↑</button><button class="mini" data-a="catMove" data-id="${g.c.id}" data-d="1" aria-label="Move down">↓</button><button class="mini" data-a="catForm" data-id="${g.c.id}">Edit</button></div>` : ''}</div>
-      ${g.list.length ? g.list.map(i => `<div class="arow ${i.hidden ? 'dim' : ''}"><div class="grow" ${own ? `data-a="itemForm" data-id="${i.id}"` : ''}><b>${esc(i.name)}</b>${i.hidden ? ' <span class="pill grey">Hidden</span>' : ''}<div class="sub small">${priceText(i) || 'No price'}</div></div>
+      ${g.list.length ? g.list.map(i => `<div class="arow ${i.hidden ? 'dim' : ''}" data-n="${esc(i.name.toLowerCase())}">
+          <label class="mphoto" aria-label="Add a photo of ${esc(i.name)}">${i.photo_url ? `<img src="${esc(i.photo_url)}" alt="">` : '📷'}<input type="file" accept="image/*" class="vh" data-ch="itemPhoto" data-id="${i.id}"></label>
+          <div class="grow" data-a="itemForm" data-id="${i.id}"><b>${esc(i.name)}</b>${i.hidden ? ' <span class="pill grey">Hidden</span>' : ''}<div class="sub small">${priceText(i) || 'No price'}</div></div>
           ${own ? `<button class="mini" data-a="itemMove" data-id="${i.id}" data-d="-1" aria-label="Move up">↑</button>` : ''}
-          <button class="stock ${i.available ? '' : 'out'}" data-a="avail" data-id="${i.id}">${i.available ? 'In stock' : 'Sold out'}</button></div>`).join('') : '<p class="sub small">No items in this category.</p>'}`).join('')
-      : '<div class="card empty sub" style="margin-top:12px">No menu yet. Add a category, then items.</div>'}`;
+          <button class="stock ${i.available ? '' : 'out'}" data-a="avail" data-id="${i.id}">${i.available ? 'In stock' : 'Sold out'}</button></div>`).join('') : '<p class="sub small">No items in this category.</p>'}</div>`).join('')
+      : '<div class="card empty sub" style="margin-top:12px">No menu yet. Add a category, then items.</div>'}
+    <p class="sub small center mnone" hidden>No items match.</p>`;
+}
+function filterMenu(inp) {
+  const q = String(inp.value || '').trim().toLowerCase(), root = inp.closest('main') || document;
+  let any = false;
+  root.querySelectorAll('.mgrp').forEach(g => {
+    let vis = 0;
+    g.querySelectorAll('.arow[data-n]').forEach(r => { const ok = !q || r.dataset.n.includes(q); r.hidden = !ok; if (ok) vis++; });
+    g.hidden = !!q && !vis; if (vis) any = true;
+  });
+  const none = root.querySelector('.mnone'); if (none) none.hidden = !q || any;
+}
+document.addEventListener('input', e => { if (e.target.matches && e.target.matches('[data-filter=menu]')) filterMenu(e.target); });
+
+/* ----- Sales (owner + master) ----- */
+const SALES_RANGES = [['today', 'Today'], ['7', '7 days'], ['30', '30 days'], ['all', 'All time']];
+function salesSince(r) {
+  if (r === 'all') return null;
+  const d = new Date(); d.setHours(0, 0, 0, 0);
+  if (r !== 'today') d.setDate(d.getDate() - (+r - 1));
+  return d.toISOString();
+}
+async function loadSales(range) {
+  S.sales = { range: range || (S.sales && S.sales.range) || '7', rows: (S.sales && S.sales.rows) || null, loading: true };
+  renderMain();
+  try { S.sales.rows = await api.bestSellers(salesSince(S.sales.range)); S.sales.err = null; }
+  catch (e) { S.sales.err = e.message; S.sales.rows = []; }
+  S.sales.loading = false; renderMain(true);
+}
+function oSales() {
+  const sa = S.sales || { range: '7', rows: null, loading: true };
+  const rows = sa.rows || [], top = rows.length ? Math.max(...rows.map(r => +r.qty || 0), 1) : 1;
+  const items = rows.reduce((t, r) => t + (+r.qty || 0), 0), total = rows.reduce((t, r) => t + (+r.revenue || 0), 0);
+  const sold = new Set(rows.map(r => String(r.name).replace(/ — DEAL$/, '').toLowerCase()));
+  const none = S.data.items.filter(i => !i.hidden && !sold.has(i.name.toLowerCase()));
+  const label = (SALES_RANGES.find(x => x[0] === sa.range) || [, ''])[1].toLowerCase();
+  return `<div class="seg sales-seg">${SALES_RANGES.map(([k, l]) => `<button class="${sa.range === k ? 'on' : ''}" data-a="salesRange" data-v="${k}">${l}</button>`).join('')}</div>
+    ${sa.err ? `<div class="card sub">${esc(sa.err)}</div>` : ''}
+    ${sa.loading && !sa.rows ? '<p class="sub center">Loading…</p>' : `
+    <div class="stats3"><div class="card"><div class="label">Items sold</div><b>${items}</b></div><div class="card"><div class="label">Est. sales</div><b>${money(total) || '$0.00'}</b></div></div>
+    <h3 style="margin:6px 0 4px">Best sellers${label ? ' · ' + esc(label) : ''}</h3>
+    ${rows.length ? `<ol class="sellers">${rows.slice(0, sa.all ? 100 : 15).map((r, i) => `<li><span class="rk">${i + 1}</span><div class="grow"><div class="row between"><b>${esc(r.name)}</b><span><b>${+r.qty}</b> sold</span></div>
+        <div class="bar"><i style="width:${Math.max(4, Math.round((+r.qty || 0) / top * 100))}%"></i></div><div class="sub small">${money(r.revenue) || ''} · ${+r.orders} order${+r.orders === 1 ? '' : 's'}</div></div></li>`).join('')}</ol>
+      ${rows.length > 15 && !sa.all ? '<button class="btn ghost block sm" data-a="salesAll">Show all</button>' : ''}`
+      : '<div class="card empty sub">No orders in this time yet.</div>'}
+    ${rows.length && none.length ? `<details class="more card" style="margin-top:14px"><summary><b>Not ordered ${esc(label)} (${none.length})</b></summary><p class="sub small">${none.map(i => esc(i.name)).join(' · ')}</p></details>` : ''}
+    <p class="sub small">Counts app orders that weren’t declined or cancelled. Walk-in sales at the register aren’t included.</p>`}`;
 }
 function oIdeas() {
   return `<p class="sub small" style="margin-top:6px">Customers suggest specials anonymously and upvote them. Turn a good one into a special in one tap.</p>
@@ -1478,17 +1564,18 @@ const SHEETS = {
   },
   itemEdit(sh) {
     const it = sh.id ? S.data.items.find(x => x.id === sh.id) || {} : { available: true, options: [] };
+    const lock = !!sh.id && !isOwner(), ro = lock ? 'readonly class="ro"' : '';
     return `<form data-f="item"><h3>${sh.id ? 'Edit item' : 'Add a menu item'}</h3>
       <label class="fld"><span>Name</span><input name="name" required maxlength="60" value="${esc(it.name || '')}"></label>
       <label class="fld"><span>Category</span><select name="category_id"><option value="">No category</option>${S.data.categories.map(c => `<option value="${c.id}" ${c.id === it.category_id || (!sh.id && c.id === sh.cat) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
-      <label class="fld"><span>Price</span><input name="price" inputmode="decimal" value="${isNum(it.price) ? (+it.price).toFixed(2) : ''}" placeholder="0.00"></label>
-      <label class="fld"><span>Sizes / choices (optional — one per line, name then price)</span><textarea name="options" rows="3" placeholder="Cup 4.25&#10;Bowl 5.95">${esc(optionsText(it.options))}</textarea></label>
+      <label class="fld"><span>Price${lock ? ' (only the owner can change prices)' : ''}</span><input name="price" inputmode="decimal" value="${isNum(it.price) ? (+it.price).toFixed(2) : ''}" placeholder="0.00" ${ro}></label>
+      <label class="fld"><span>Sizes / choices (optional — one per line, name then price)</span><textarea name="options" rows="3" placeholder="Cup 4.25&#10;Bowl 5.95" ${ro}>${esc(optionsText(it.options))}</textarea></label>
       <label class="fld"><span>Description (optional)</span><textarea name="description" rows="2" maxlength="240">${esc(it.description || '')}</textarea></label>
       ${photoField(it.photo_url)}
       <label class="check"><input type="checkbox" name="available" ${it.available !== false ? 'checked' : ''}> In stock</label>
       <label class="check"><input type="checkbox" name="hidden" ${it.hidden ? 'checked' : ''}> Hide from the menu</label>
       <button class="btn block">${sh.id ? 'Save item' : 'Add item'}</button><p class="err" hidden></p>
-      ${sh.id ? `<button type="button" class="btn block ghost" data-a="itemDel" data-id="${sh.id}" style="margin-top:10px">Delete item</button>` : ''}</form>`;
+      ${sh.id && isOwner() ? `<button type="button" class="btn block ghost" data-a="itemDel" data-id="${sh.id}" style="margin-top:10px">Delete item</button>` : ''}</form>`;
   },
   cat(sh) {
     const c = sh.id ? S.data.categories.find(x => x.id === sh.id) || {} : {};
@@ -1707,7 +1794,7 @@ const A = {
     try { await api.vote(i.id, i.voted); } catch (e) { toast(e.message); }
     refreshUser();
   },
-  otab(el) { S.ownerTab = el.dataset.v; renderMain(); window.scrollTo(0, 0); if (S.ownerTab === 'ideas' || S.ownerTab === 'settings') refreshUser(); if (S.ownerTab === 'rewards') searchCustomers(); },
+  otab(el) { S.ownerTab = el.dataset.v; renderMain(); window.scrollTo(0, 0); if (S.ownerTab === 'ideas' || S.ownerTab === 'settings') refreshUser(); if (S.ownerTab === 'rewards') searchCustomers(); if (S.ownerTab === 'sales') loadSales(); },
   async ost(el) {
     el.disabled = true;
     try { await api.setOrder(+el.dataset.id, { status: el.dataset.v }); await refreshUser(); toast({ accepted: 'Accepted — customer notified', ready: 'Marked ready — customer notified', done: 'Done' }[el.dataset.v] || 'Updated'); }
@@ -1733,6 +1820,14 @@ const A = {
   async specialDel(el) { if (!confirm('Delete this special?')) return; try { await api.remove('specials', +el.dataset.id); closeSheet(); await refreshPublic(); } catch (e) { toast(e.message); } },
   itemForm(el) { openSheet({ type: 'itemEdit', id: el.dataset.id ? +el.dataset.id : null }); },
   async itemDel(el) { if (!confirm('Delete this item from the menu?')) return; try { await api.remove('menu_items', +el.dataset.id); closeSheet(); await refreshPublic(); } catch (e) { toast(e.message); } },
+  async allIn(el) {
+    const out = S.data.items.filter(i => !i.available && !i.hidden); if (!out.length) return;
+    el.disabled = true; out.forEach(i => { i.available = true; }); renderMain();
+    try { await Promise.all(out.map(i => api.save('menu_items', { id: i.id, available: true }))); toast('Everything is back in stock ✓'); } catch (e) { toast(e.message); }
+    refreshPublic();
+  },
+  salesRange(el) { if (S.sales) S.sales.all = false; loadSales(el.dataset.v); },
+  salesAll() { if (S.sales) { S.sales.all = true; renderMain(); } },
   async avail(el) {
     const i = S.data.items.find(x => x.id === +el.dataset.id); if (!i) return;
     i.available = !i.available; renderMain();
@@ -1801,6 +1896,7 @@ const F = {
     renderMain();
     if (S.sheet && S.sheet.type === 'ai') { renderSheet(); const b = document.querySelector('.sheet .bubs'); if (b) b.scrollTop = b.scrollHeight; }
   },
+  async menuFind() { const i = document.querySelector('[data-filter=menu]'); if (i) filterMenu(i); return 'keep'; },
   async custSearch(fd) { S.custQ = String(fd.get('q') || '').trim(); await searchCustomers(); },
   async checkin(fd) {
     const sh = S.sheet, before = new Set(((sh.summary && sh.summary.ready) || []).map(r => r.id));
@@ -1932,7 +2028,8 @@ const F = {
     const row = { name: String(fd.get('name')).trim(), category_id: fd.get('category_id') ? +fd.get('category_id') : null, price: toNum(fd.get('price')),
       options: parseOptions(fd.get('options')), description: String(fd.get('description') || '').trim() || null,
       available: !!fd.get('available'), hidden: !!fd.get('hidden'), photo_url: await resolvePhoto(fd) };
-    if (row.price === null && !row.options.length) throw new Error('Add a price (or sizes with prices).');
+    if (sh.id && !isOwner()) { delete row.price; delete row.options; }
+    else if (row.price === null && !row.options.length) throw new Error('Add a price (or sizes with prices).');
     if (sh.id) row.id = sh.id; else row.sort = (S.data.items.reduce((m, x) => Math.max(m, x.sort || 0), 0)) + 10;
     await api.save('menu_items', row);
     closeSheet(); await refreshPublic(); toast(sh.id ? 'Item saved' : 'Item added');
@@ -1962,6 +2059,14 @@ const F = {
 
 /* ---------------- change handlers ---------------- */
 const C = {
+  async itemPhoto(el) {
+    const f = el.files && el.files[0], i = S.data.items.find(x => x.id === +el.dataset.id); if (!f || !i) return;
+    const lab = el.closest('.mphoto'); if (lab) lab.classList.add('busy');
+    toast('Uploading photo…');
+    try { const url = await api.uploadPhoto(f); await api.save('menu_items', { id: i.id, photo_url: url }); i.photo_url = url; toast('Photo added to ' + i.name + ' ✓'); }
+    catch (e) { toast('Couldn’t add the photo: ' + e.message); }
+    await refreshPublic();
+  },
   cartOpt(el) {
     const c = S.cart.find(x => x.key === el.dataset.key); if (!c || !el.value) return;
     c.option = el.value; c.key = [c.k, c.id, c.option, c.note || ''].join('|');
@@ -1999,9 +2104,9 @@ document.addEventListener('submit', async e => {
   if (btn) { btn.disabled = true; btn.textContent = 'One sec…'; }
   if (err) err.hidden = true;
   try {
-    await fn(new FormData(form), form);
+    const keep = await fn(new FormData(form), form);
     // after a successful save, show what was saved (not what was typed)
-    if (inMain && document.querySelector(`#app form[data-f="${fname}"]`)) { S.skipCapture = fname; renderMain(); S.skipCapture = null; }
+    if (keep !== 'keep' && inMain && document.querySelector(`#app form[data-f="${fname}"]`)) { S.skipCapture = fname; renderMain(); S.skipCapture = null; }
   }
   catch (x) { console.error(x); if (err && form.isConnected) { err.textContent = x.message || 'Something went wrong.'; err.hidden = false; } else toast(x.message || 'Something went wrong.'); }
   finally { if (btn && form.isConnected) { btn.disabled = false; btn.textContent = label; } }
