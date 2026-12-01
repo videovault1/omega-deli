@@ -887,9 +887,9 @@ function restoreForms(root, vals) {
     el.value = x.v;
   });
 }
-document.addEventListener('focusout', () => setTimeout(() => { if (S.pendingRender && !editingIn('app')) renderMain(); }, 80));
+document.addEventListener('focusout', () => setTimeout(() => { if (S.pendingRender) renderMain(true); }, 80));
 function renderMain(bg) {
-  if (bg === true && editingIn('app')) { S.pendingRender = true; return; }
+  if (bg === true && (editingIn('app') || recog)) { S.pendingRender = true; return; }
   S.pendingRender = false;
   const root = document.getElementById('app');
   const kept = S.loaded && !S.error ? captureForms(root) : [];
@@ -1566,21 +1566,53 @@ async function redeemNow(b) {
 }
 setInterval(() => { const el = document.getElementById('liveclock'); if (el) el.textContent = clockText(); }, 1000);
 document.addEventListener('toggle', e => { if (e.target.matches && e.target.matches('details.more') && S.sheet) S.sheet.more = e.target.open; }, true);
-let recog = null;
+var recog = null;
 const A = {
   mic(el) {
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition, form = el.closest('form'), ta = form.querySelector('textarea');
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition, form = el.closest('form'), fname = form.dataset.f, inSheet = !!el.closest('.sheet');
     if (!S.user) return A.auth();
-    if (!SR) { ta.focus(); toast('Tap the 🎤 on your keyboard to talk.'); return; }
-    if (recog) { recog.stop(); return; }
-    const base = ta.value.trim() ? ta.value.trim() + ' ' : '';
-    try {
-      recog = new SR(); recog.lang = 'en-US'; recog.interimResults = true; recog.continuous = false;
-      recog.onresult = e => { let t = ''; for (const r of e.results) t += r[0].transcript; ta.value = base + t; };
-      recog.onerror = e => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('Allow the microphone for this site, or tap the 🎤 on your keyboard.'); else if (e.error !== 'aborted' && e.error !== 'no-speech') toast('Couldn’t hear that. Try again or type it.'); };
-      recog.onend = () => { recog = null; el.classList.remove('rec'); if (ta.value.trim() && ta.value.trim() !== base.trim() && form.isConnected) (form.requestSubmit ? form.requestSubmit() : form.querySelector('button:not([type=button])').click()); };
-      el.classList.add('rec'); recog.start(); toast('Listening… tap 🎤 again when you’re done');
-    } catch (e) { recog = null; el.classList.remove('rec'); ta.focus(); toast('Tap the 🎤 on your keyboard to talk.'); }
+    const getTa = () => document.querySelector(`${inSheet ? '.sheet' : '#app'} form[data-f="${fname}"] textarea`) || form.querySelector('textarea');
+    if (!SR) { getTa().focus(); toast('Tap the 🎤 on your keyboard to talk.'); return; }
+    if (recog) { recog.userStop = true; try { recog.stop(); } catch (e) {} return; }
+    const startText = getTa().value.trim(), started = Date.now(), QUIET = 3500;
+    let base = startText ? startText + ' ' : '', last = Date.now(), timer = null;
+    const micBtn = () => document.querySelector(`${inSheet ? '.sheet' : '#app'} form[data-f="${fname}"] .mic`);
+    const finish = () => {
+      clearTimeout(timer); recog = null; const b = micBtn(); if (b) b.classList.remove('rec');
+      if (S.pendingRender) renderMain(true);
+      const ta = getTa(), f = ta && ta.form;
+      if (ta && f && ta.value.trim() && ta.value.trim() !== startText) (f.requestSubmit ? f.requestSubmit() : f.querySelector('button:not([type=button])').click());
+    };
+    const run = () => {
+      const r = new SR(); r.lang = 'en-US'; r.interimResults = true; r.continuous = true;
+      r.onresult = e => {
+        const parts = [];
+        for (const x of e.results) {
+          const t = String(x[0].transcript || '').trim(); if (!t) continue;
+          const p = parts[parts.length - 1];
+          if (p && t.toLowerCase().startsWith(p.toLowerCase())) parts[parts.length - 1] = t; else parts.push(t);
+        }
+        const ta = getTa(); if (ta) ta.value = base + parts.join(' ');
+        last = Date.now(); clearTimeout(timer);
+        timer = setTimeout(() => { if (recog === r) { r.userStop = true; try { r.stop(); } catch (x) {} } }, QUIET);
+      };
+      r.onerror = e => {
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { r.userStop = true; toast('Allow the microphone for this site, or tap the 🎤 on your keyboard.'); }
+        else if (e.error !== 'aborted' && e.error !== 'no-speech') { r.userStop = true; toast('Couldn’t hear that. Try again or type it.'); }
+      };
+      r.onend = () => {
+        if (recog !== r) return;
+        // iPhone sometimes stops on its own mid-sentence — pick right back up
+        if (!r.userStop && Date.now() - started < 90000 && Date.now() - last < QUIET) {
+          const ta = getTa(); base = ta && ta.value.trim() ? ta.value.trim() + ' ' : '';
+          try { recog = run(); return; } catch (x) {}
+        }
+        finish();
+      };
+      r.start(); return r;
+    };
+    try { recog = run(); el.classList.add('rec'); toast('Listening… take your time. Tap 🎤 when you’re done.'); }
+    catch (e) { recog = null; el.classList.remove('rec'); getTa().focus(); toast('Tap the 🎤 on your keyboard to talk.'); }
   },
   aiUndo() { if (!S.aiUndo) return; S.cart = S.aiUndo; S.aiUndo = null; S.aiChat.push({ who: 'ai', t: 'Undone. Your order is back to how it was.' }); saveCart(); renderMain(); if (S.sheet && S.sheet.type === 'ai') renderSheet(); },
   saOpen() { openSheet({ type: 'staffai' }); },
@@ -1727,6 +1759,13 @@ const A = {
   }
 };
 
+function guessOpt(r, words) {
+  const opts = (r && r.options) || []; if (!opts.length) return null; words = String(words).toLowerCase();
+  const bread = opts.find(x => /bread/i.test(x.label)), wrap = opts.find(x => /wrap/i.test(x.label));
+  if (wrap && /\b(wrap|tortilla)\b/.test(words)) return wrap.label;
+  if (bread && /\b(rye|wheat|white|sourdough|multigrain|italian|roll|sub|hoagie|kaiser|croissant|bread|toast(ed)?|pumpernickel|ciabatta|bun)\b/.test(words)) return bread.label;
+  return null;
+}
 /* ---------------- forms ---------------- */
 const F = {
   async sa(fd) {
@@ -1745,6 +1784,7 @@ const F = {
     S.aiUndo = JSON.parse(JSON.stringify(S.cart));
     S.cart = [];
     (res.lines || []).forEach(l => {
+      if (!l.option && l.k === 'item') l.option = guessOpt(findRef('item', l.id), text + ' ' + (l.note || '')) || '';
       const key = [l.k, l.id, l.option || '', l.note || ''].join('|'), ex = S.cart.find(c => c.key === key);
       if (ex) ex.qty += l.qty; else S.cart.push({ key, k: l.k, id: l.id, name: l.name, option: l.option || '', price: l.price, qty: l.qty, note: l.note || '' });
     });
