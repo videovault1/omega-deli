@@ -235,6 +235,8 @@ details.more{margin:14px 0;border-top:1px solid var(--line);padding-top:6px}deta
 .said{font-size:13.5px;color:var(--sub);background:var(--soft);border-radius:10px;padding:8px 10px;margin-top:8px}
 .fab{position:fixed;right:16px;bottom:calc(86px + var(--sb));z-index:35;display:flex;align-items:center;gap:8px;background:var(--ink);color:#fff;border:0;border-radius:999px;padding:14px 18px 14px 15px;font-weight:700;font-size:15px;box-shadow:0 10px 28px rgba(0,0,0,.3);cursor:pointer}
 .fab .fab-ic{font-size:19px;line-height:1}
+.fab.red{background:var(--red)}
+.deal-staff{display:flex;gap:6px;margin-top:8px}.deal-staff .mini{background:#fff}
 .fab .fab-n{background:#fff;color:var(--ink);border-radius:999px;min-width:22px;height:22px;display:grid;place-items:center;font-size:12px;padding:0 6px}
 main.wrap{padding-bottom:70px}
 .ai-sheet .bubs{max-height:34vh;overflow:auto}
@@ -743,7 +745,10 @@ async function refreshUser() {
   // customer alerts (deal posted, order accepted…)
   if (knownNotifs && !isStaff()) {
     const fresh = S.notifs.filter(n => !knownNotifs.has(n.id));
-    if (fresh.length) { toast(fresh[0].title, { label: 'View', a: 'notifs' }); localNotify(fresh[0]); }
+    if (fresh.length) {
+      toast(fresh[0].title, { label: 'View', a: 'notifs' }); localNotify(fresh[0]);
+      if (fresh.some(n => n.audience === 'user')) { chime(); try { navigator.vibrate && navigator.vibrate([150, 80, 150]); } catch (e) {} }
+    }
   }
   knownNotifs = new Set(S.notifs.map(n => n.id));
   renderMain();
@@ -843,8 +848,10 @@ function renderMain() {
   if (S.qr) { root.innerHTML = viewQR(); return; }
   const y = window.scrollY;
   const views = { home: viewHome, order: viewOrder, rewards: viewRewards, ideas: viewIdeas, owner: viewOwner };
-  const fab = S.tab !== 'order' && S.tab !== 'owner' && ST().ordering_open !== false
-    ? `<button class="fab" data-a="aiOpen" aria-label="Order by talking or typing"><span class="fab-ic">🎤</span><span>${S.cart.length ? 'My order' : 'Say your order'}</span>${S.cart.length ? `<span class="fab-n">${cartCount()}</span>` : ''}</button>` : '';
+  const fab = isStaff()
+    ? (S.tab !== 'owner' ? `<button class="fab red" data-a="dealForm" aria-label="Post a blowout deal"><span class="fab-ic">🔥</span><span>Post a deal</span></button>` : '')
+    : S.tab !== 'order' && ST().ordering_open !== false
+      ? `<button class="fab" data-a="aiOpen" aria-label="Order by talking or typing"><span class="fab-ic">🎤</span><span>${S.cart.length ? 'My order' : 'Say your order'}</span>${S.cart.length ? `<span class="fab-n">${cartCount()}</span>` : ''}</button>` : '';
   root.innerHTML = header() + banners() + `<main class="wrap">${(views[S.tab] || viewHome)()}</main>` + fab + tabs();
   window.scrollTo(0, y);
 }
@@ -876,13 +883,13 @@ function viewHome() {
   const s = ST(), deals = activeDeals(), sp = todaysSpecials(), now = new Date();
   let h = '';
   if (deals.length) {
-    h += `<section class="sec"><div class="sec-h"><h2>🔥 Blowout deals</h2><span class="label red">Today only</span></div>${deals.map(dealCard).join('')}</section>`;
+    h += `<section class="sec"><div class="sec-h"><h2>🔥 Blowout deals</h2>${isStaff() ? '<button class="btn sm red" data-a="dealForm">+ Post</button>' : '<span class="label red">Today only</span>'}</div>${deals.map(dealCard).join('')}</section>`;
   } else {
     const before = now < hm2date(s.blowout_time);
     h += `<section class="sec"><div class="card notice"><div class="notice-ic">🔥</div><div class="grow">
       <b>${before ? 'Blowout deals drop after lunch' : 'No blowout deals right now'}</b>
       <p class="sub">${before ? `Check back after ${hmLabel(s.blowout_time)} for end-of-day markdowns.` : 'When we mark things down, they show up here first.'}</p>
-      ${isStaff() ? '' : pushOn() ? '<div class="sub small">✓ You’ll get an alert when deals post.</div>' : '<button class="btn sm ghost" data-a="push">🔔 Alert me when deals drop</button>'}
+      ${isStaff() ? '<button class="btn sm red" data-a="dealForm">🔥 Post a blowout deal</button>' : pushOn() ? '<div class="sub small">✓ You’ll get an alert when deals post.</div>' : '<button class="btn sm ghost" data-a="push">🔔 Alert me when deals drop</button>'}
     </div></div></section>`;
   }
   h += rewardsStrip();
@@ -896,7 +903,8 @@ function dealCard(d) {
     ${d.photo_url ? `<img class="thumb" src="${esc(d.photo_url)}" alt="" loading="lazy">` : ''}
     <div class="grow"><div class="deal-t">${esc(d.title)}</div>${d.description ? `<div class="sub small">${esc(d.description)}</div>` : ''}
       <div class="deal-p">${isNum(d.price) ? `<b>${money(d.price)}</b>` : ''}${isNum(d.was_price) ? `<s>${money(d.was_price)}</s>` : ''}</div>
-      <div class="deal-m">Until ${tFmt(d.ends_at)}${isNum(d.qty_left) ? ` · only ${d.qty_left} left` : ''}</div></div>
+      <div class="deal-m">Until ${tFmt(d.ends_at)}${isNum(d.qty_left) ? ` · only ${d.qty_left} left` : ''}</div>
+      ${isStaff() ? `<div class="deal-staff">${isNum(d.qty_left) ? `<button class="mini" data-a="dealDec" data-id="${d.id}">−1 sold</button>` : ''}<button class="mini" data-a="dealForm" data-id="${d.id}">Edit</button><button class="mini" data-a="dealEnd" data-id="${d.id}">End deal</button></div>` : ''}</div>
     <button class="add" data-a="add" data-k="deal" data-id="${d.id}" aria-label="Add ${esc(d.title)}">${I.plus}</button></div>`;
 }
 function specialCard(s) {
@@ -1027,7 +1035,7 @@ function viewMyOrders() {
       ${+o.est_total ? `<div class="sub small">Est. ${money(o.est_total)} · pay at the counter</div>` : ''}
       ${o.staff_note ? `<div class="ord-notes">Omega: ${esc(o.staff_note)}</div>` : ''}
       <div class="sub small">Sent ${ago(o.created_at)}</div>
-      ${o.status === 'new' ? `<div class="acts"><button class="btn sm ghost" data-a="cancelOrder" data-id="${o.id}">Cancel</button></div>` : ''}</div>`;
+      ${o.status === 'new' ? `<div class="acts">${pushOn() ? '' : '<button class="btn sm" data-a="push">🔔 Notify me when it’s confirmed</button>'}<button class="btn sm ghost" data-a="cancelOrder" data-id="${o.id}">Cancel</button></div>` : ''}</div>`;
   }).join('')}</section>`;
 }
 
@@ -1840,7 +1848,18 @@ async function boot() {
   S.loaded = true; renderMain(); route();
   api.live(onLive);
   let tick = 0;
-  setInterval(() => { if (document.hidden) return; tick++; if (isStaff() || tick % 3 === 0) refreshUser(); if (tick % 3 === 0) refreshPublic(); }, 20000);
+  setInterval(() => {
+    if (document.hidden) return; tick++;
+    if (isStaff() || tick % 3 === 0) refreshUser();
+    if (tick % 3 === 0) refreshPublic();
+    if (tick % 3 === 0 && isStaff()) {
+      const waiting = S.allOrders.filter(o => o.status === 'new' && Date.now() - new Date(o.created_at) > 55000);
+      if (waiting.length) {
+        chime(); setTimeout(chime, 700); try { navigator.vibrate && navigator.vibrate([250, 120, 250]); } catch (e) {}
+        toast(`⏰ ${waiting.length} order${waiting.length > 1 ? 's' : ''} waiting to be accepted`, { label: 'View', a: 'tab', v: 'owner' });
+      }
+    }
+  }, 20000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshPublic(); refreshUser(); } });
   if ('serviceWorker' in navigator && !api.demo) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
