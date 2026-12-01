@@ -402,7 +402,7 @@ function supaApi(sb) {
       if (r.error) throw friendly(r.error, 'staff');
       if (!r.data.session) throw new Error('Login made, but sign-in is blocked: turn off “Confirm email” in Supabase (see setup guide).');
     },
-    async signOut() { await sb.auth.signOut(); },
+    async signOut() { await sb.auth.signOut({ scope: 'local' }); },
     async staffSignupOpen() { return !!T(await sb.rpc('staff_signup_open')); },
     async staffEmailStatus(e) { return T(await sb.rpc('staff_email_status', { e })); },
     async loadPublic() {
@@ -1284,7 +1284,10 @@ function filterMenu(inp) {
   });
   const none = root.querySelector('.mnone'); if (none) none.hidden = !q || any;
 }
-document.addEventListener('input', e => { if (e.target.matches && e.target.matches('[data-filter=menu]')) filterMenu(e.target); });
+document.addEventListener('input', e => {
+  if (e.target.matches && e.target.matches('[data-filter=menu]')) filterMenu(e.target);
+  const f = e.target.closest && e.target.closest('form'), er = f && f.querySelector('.err'); if (er && !er.hidden) er.hidden = true;
+});
 
 /* ----- Sales (owner + master) ----- */
 const SALES_RANGES = [['today', 'Today'], ['7', '7 days'], ['30', '30 days'], ['all', 'All time']];
