@@ -233,6 +233,11 @@ details.more{margin:14px 0;border-top:1px solid var(--line);padding-top:6px}deta
 .opt-l{display:inline-block;font-size:12.5px;font-weight:700;background:var(--soft);border-radius:6px;padding:1px 7px;margin-left:4px}
 .knote{color:var(--red);font-weight:600;font-size:14px;margin-top:2px}
 .said{font-size:13.5px;color:var(--sub);background:var(--soft);border-radius:10px;padding:8px 10px;margin-top:8px}
+.fab{position:fixed;right:16px;bottom:calc(86px + var(--sb));z-index:35;display:flex;align-items:center;gap:8px;background:var(--ink);color:#fff;border:0;border-radius:999px;padding:14px 18px 14px 15px;font-weight:700;font-size:15px;box-shadow:0 10px 28px rgba(0,0,0,.3);cursor:pointer}
+.fab .fab-ic{font-size:19px;line-height:1}
+.fab .fab-n{background:#fff;color:var(--ink);border-radius:999px;min-width:22px;height:22px;display:grid;place-items:center;font-size:12px;padding:0 6px}
+main.wrap{padding-bottom:70px}
+.ai-sheet .bubs{max-height:34vh;overflow:auto}
 @media print{.noprint{display:none!important}body{padding:0}}
 </style>
 </head>
@@ -417,7 +422,9 @@ function supaApi(sb) {
       const { data, error } = await sb.functions.invoke(CFG.AI_FUNCTION || 'order-ai', { body: { text, current } });
       if (error) {
         let msg = 'The order assistant isn’t available right now. Add items from the menu instead.';
-        try { const b = await error.context.json(); if (b && b.error) msg = b.error; } catch (e) {}
+        const r = error.context, code = r && r.status ? ' (code ' + r.status + ')' : ' (no connection)';
+        try { const b = await r.json(); if (b && b.error) msg = b.error; else msg += code + ((b && (b.message || b.msg)) ? ': ' + (b.message || b.msg) : ''); }
+        catch (e) { msg += code; }
         throw new Error(msg);
       }
       return data;
@@ -836,7 +843,9 @@ function renderMain() {
   if (S.qr) { root.innerHTML = viewQR(); return; }
   const y = window.scrollY;
   const views = { home: viewHome, order: viewOrder, rewards: viewRewards, ideas: viewIdeas, owner: viewOwner };
-  root.innerHTML = header() + banners() + `<main class="wrap">${(views[S.tab] || viewHome)()}</main>` + tabs();
+  const fab = S.tab !== 'order' && S.tab !== 'owner' && ST().ordering_open !== false
+    ? `<button class="fab" data-a="aiOpen" aria-label="Order by talking or typing"><span class="fab-ic">🎤</span><span>${S.cart.length ? 'My order' : 'Say your order'}</span>${S.cart.length ? `<span class="fab-n">${cartCount()}</span>` : ''}</button>` : '';
+  root.innerHTML = header() + banners() + `<main class="wrap">${(views[S.tab] || viewHome)()}</main>` + fab + tabs();
   window.scrollTo(0, y);
 }
 function header() {
@@ -953,10 +962,10 @@ function viewPickup() {
   if (!s.ordering_open) return `<div class="card notice"><div class="notice-ic">⏸️</div><div><b>Order ahead is paused right now.</b><p class="sub">Stop by the counter — we’re happy to help.</p></div></div>`;
   if (!S.cart.length) return aiPanel() + `<div class="card empty"><p class="sub">Or add items yourself from today’s deals, specials and the menu.</p><button class="btn ghost" data-a="tab" data-v="home" style="margin-top:8px">Browse the menu</button></div>`;
   const { total, unpriced } = cartTotal(), sl = pickupSlots();
-  return aiPanel() + `<div class="sec-h" style="margin-top:18px"><h2>Your order</h2><span class="label">${cartCount()} item${cartCount() === 1 ? '' : 's'}</span></div><div class="card">${S.cart.map(cartLine).join('')}
+  return aiPanel() + `<div class="sec-h" style="margin-top:18px" id="yourorder"><h2>Your order</h2><span class="label">${cartCount()} item${cartCount() === 1 ? '' : 's'}</span></div><div class="card">${S.cart.map(cartLine).join('')}
       <div class="tot"><span>Estimated total</span><b>${money(total)}</b></div>
       <div class="sub small">${ST().tax_included ? 'Prices include sales tax' : 'Before tax'}${unpriced ? ' · some items priced at the counter' : ''}. <b>You pay at the counter</b> when you pick up.</div></div>
-    <form data-f="pickup" class="card">
+    <form data-f="pickup" class="card" id="pickupform">
       <label class="fld"><span>Name for the order</span><input name="name" required maxlength="40" autocomplete="given-name" value="${esc(S.profile && S.profile.name || '')}"></label>
       ${sl.list.length ? `<label class="fld"><span>Pickup time · ${esc(sl.label)}</span><select name="when">${sl.list.map((t, i) => `<option value="${t.toISOString()}">${i === 0 && sl.label === 'Today' ? 'Soonest · ' : ''}${tFmt(t)}</option>`).join('')}</select></label>`
         : '<p class="sub">Pickup times aren’t available right now.</p>'}
@@ -964,19 +973,23 @@ function viewPickup() {
       ${S.user ? `<button class="btn block" ${sl.list.length ? '' : 'disabled'}>Send order</button>` : '<button type="button" class="btn block" data-a="auth">Sign in to send order</button>'}
       <p class="err" hidden></p></form>`;
 }
-function aiPanel() {
-  const chat = S.aiChat.slice(-3);
-  return `<div class="card ai"><div class="ai-head"><div class="ai-ic">✨</div><div class="grow"><b>Just tell us your order</b><div class="sub small">Talk or type it the way you’d say it at the counter. We’ll break it down for the kitchen, and you pick the pickup time.</div></div></div>
+function aiPanel(inSheet) {
+  const chat = S.aiChat.slice(inSheet ? -6 : -3);
+  return `<div class="${inSheet ? 'ai-sheet' : 'card ai'}"><div class="ai-head"><div class="ai-ic">✨</div><div class="grow"><b>Just tell us your order</b><div class="sub small">Talk or type it the way you’d say it at the counter. We’ll break it down for the kitchen, and you pick the pickup time.</div></div></div>
     ${chat.length ? `<div class="bubs">${chat.map(m => `<div class="bub ${m.who}">${esc(m.t)}</div>`).join('')}</div>` : ''}
     <form data-f="ai"><div class="ai-in"><textarea name="text" rows="2" maxlength="600" placeholder="${S.cart.length ? 'Change anything, e.g. “make the soup large” or “add a cookie”' : 'e.g. Two turkey wraps, one with no tomato, a large chili and a cookie'}"></textarea><button type="button" class="mic" data-a="mic" aria-label="Talk">🎤</button></div>
       <button class="btn block" style="margin-top:10px">${S.cart.length ? 'Update my order' : 'Build my order'}</button>
+      ${inSheet && !S.user ? '<p class="sub small center" style="margin:8px 0 0">You’ll sign in with your phone number (no codes) to send it.</p>' : ''}
       ${S.aiUndo ? '<button type="button" class="btn block ghost sm" data-a="aiUndo" style="margin-top:8px">Undo last change</button>' : ''}<p class="err" hidden></p></form></div>`;
 }
+const capFirst = t => { t = String(t || '').trim(); return t ? t.charAt(0).toUpperCase() + t.slice(1) : ''; };
+const lineDetails = c => { const r = findRef(c.k, c.id); return (r && r.description) || ''; };
 function cartLine(c) {
   const r = c.k === 'item' ? findRef('item', c.id) : null, opts = (r && r.options) || [], pick = opts.length > 1 || (opts.length && !c.option);
   const optHtml = pick ? `<div><select data-ch="cartOpt" data-key="${esc(c.key)}" class="${c.option ? '' : 'need'}" aria-label="Choice">${c.option ? '' : '<option value="">Choose…</option>'}${opts.map(o => `<option value="${esc(o.label)}" ${o.label === c.option ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></div>`
     : c.option ? ` <span class="sub">(${esc(c.option)})</span>` : '';
-  return `<div class="line"><div class="grow"><b>${esc(c.name)}</b>${c.k === 'deal' ? ' <span class="pill red">Deal</span>' : ''}${optHtml}${c.note ? `<div class="sub small">${esc(c.note)}</div>` : ''}</div>
+  const det = lineDetails(c);
+  return `<div class="line"><div class="grow"><b>${c.qty}× ${esc(c.name)}</b>${c.k === 'deal' ? ' <span class="pill red">Deal</span>' : ''}${det ? `<div class="sub small">${esc(det)}</div>` : ''}${optHtml}${c.note ? `<div class="knote">→ ${esc(capFirst(c.note))}</div>` : ''}</div>
     <div class="qty sm"><button data-a="cq" data-key="${esc(c.key)}" data-d="-1" aria-label="Less">−</button><span>${c.qty}</span><button data-a="cq" data-key="${esc(c.key)}" data-d="1" aria-label="More">+</button></div>
     <div class="line-p">${isNum(linePrice(c)) ? money(linePrice(c) * c.qty) : ''}</div></div>`;
 }
@@ -1101,7 +1114,7 @@ function orderCard(o) {
     <div class="ord-n">${esc(o.name)}${o.phone ? ` · <a href="tel:${esc(digits(o.phone))}">${esc(fmtPhone(o.phone))}</a>` : ''}</div>
     <div class="ord-when">${when}</div>
     ${cat ? `<div class="small">${[o.company, o.location, o.delivery ? 'Bring to office' : 'Pick up at counter'].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
-    ${(o.items || []).length ? `<ul class="ord-items">${o.items.map(i => `<li><div class="grow"><b>${i.qty}×</b> ${esc(i.name)}${i.option ? ` <span class="opt-l">${esc(i.option)}</span>` : ''}${i.note ? `<div class="knote">→ ${esc(i.note)}</div>` : ''}</div><span>${isNum(i.price) ? money(i.price * i.qty) : ''}</span></li>`).join('')}</ul>` : ''}
+    ${(o.items || []).length ? `<ul class="ord-items">${o.items.map(i => `<li><div class="grow"><b>${i.qty}×</b> ${esc(i.name)}${i.option ? ` <span class="opt-l">${esc(i.option)}</span>` : ''}${i.details ? `<div class="sub small">${esc(i.details)}</div>` : ''}${i.note ? `<div class="knote">→ ${esc(i.note)}</div>` : ''}</div><span>${isNum(i.price) ? money(i.price * i.qty) : ''}</span></li>`).join('')}</ul>` : ''}
     ${o.said ? `<div class="said">🎤 Customer said: “${esc(o.said)}”</div>` : ''}
     ${o.notes ? `<div class="ord-notes">“${esc(o.notes)}”</div>` : ''}
     ${+o.est_total ? `<div class="tot sm"><span>Est. total${ST().tax_included ? ' (tax incl.)' : ' (before tax)'}</span><b>${money(o.est_total)}</b></div>` : ''}
@@ -1207,6 +1220,12 @@ function viewQR() {
 
 /* ---------------- sheets ---------------- */
 const SHEETS = {
+  ai() {
+    const { total } = cartTotal();
+    return aiPanel(true) + (S.cart.length ? `<div class="sec-h" style="margin-top:18px"><h3 style="margin:0">Your order</h3><span class="label">${cartCount()} item${cartCount() === 1 ? '' : 's'}</span></div>
+      ${S.cart.map(cartLine).join('')}<div class="tot"><span>Estimated total</span><b>${money(total)}</b></div>
+      <button class="btn block green" data-a="aiCheckout" style="margin-top:14px">Pick pickup time &amp; send →</button>` : '');
+  },
   redeem(sh) {
     const p = S.profile || {}, last4 = String(p.phone || '').slice(-4), who = esc(p.name || '') + (last4 ? ' · •••• ' + esc(last4) : '');
     if (sh.done) return `<div class="center redeemed"><div class="big-check">✓</div><div class="label green">Redeemed</div><h2 style="margin:6px 0">${esc(sh.title)}</h2>
@@ -1389,7 +1408,7 @@ function addToCart(line) {
   toast(`Added ${line.qty > 1 ? line.qty + '× ' : ''}${line.name}${line.option ? ' (' + line.option + ')' : ''}`, { label: 'View order', a: 'gotoCart' });
   renderMain();
 }
-function lineOut(c) { const pr = linePrice(c); return { name: c.name + (c.k === 'deal' ? ' — DEAL' : ''), option: c.option || null, qty: c.qty, price: isNum(pr) ? pr : null, note: c.note || null }; }
+function lineOut(c) { const pr = linePrice(c); return { name: c.name + (c.k === 'deal' ? ' — DEAL' : ''), option: c.option || null, details: lineDetails(c) || null, qty: c.qty, price: isNum(pr) ? pr : null, note: c.note ? capFirst(c.note) : null }; }
 function dropEndedDeals() {
   const live = activeDeals().map(d => d.id), before = S.cart.length;
   S.cart = S.cart.filter(c => c.k !== 'deal' || live.includes(c.id));
@@ -1448,7 +1467,15 @@ const A = {
       el.classList.add('rec'); recog.start(); toast('Listening… tap 🎤 again when you’re done');
     } catch (e) { recog = null; el.classList.remove('rec'); ta.focus(); toast('Tap the 🎤 on your keyboard to talk.'); }
   },
-  aiUndo() { if (!S.aiUndo) return; S.cart = S.aiUndo; S.aiUndo = null; S.aiChat.push({ who: 'ai', t: 'Undone. Your order is back to how it was.' }); saveCart(); renderMain(); },
+  aiUndo() { if (!S.aiUndo) return; S.cart = S.aiUndo; S.aiUndo = null; S.aiChat.push({ who: 'ai', t: 'Undone. Your order is back to how it was.' }); saveCart(); renderMain(); if (S.sheet && S.sheet.type === 'ai') renderSheet(); },
+  aiOpen() {
+    openSheet({ type: 'ai' });
+    const ta = document.querySelector('.sheet textarea[name=text]'); if (ta && !S.cart.length) ta.focus();
+  },
+  aiCheckout() {
+    closeSheet(); S.tab = 'order'; S.orderMode = 'pickup'; renderMain();
+    const f = document.getElementById('yourorder'); if (f) f.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  },
   useReward(el) { openSheet({ type: 'redeem', kind: 'reward', id: +el.dataset.id }); },
   usePoints(el) { openSheet({ type: 'redeem', kind: 'points', id: +el.dataset.id }); },
   async cust(el) {
@@ -1473,7 +1500,7 @@ const A = {
     if (taps >= 5) { taps = 0; if (isStaff()) { S.tab = 'owner'; renderMain(); } else openSheet({ type: 'staff', mode: S.staffOpen ? 'up' : 'in' }); return; }
     tapT = setTimeout(() => { if (taps === 1) { S.tab = 'home'; renderMain(); window.scrollTo({ top: 0, behavior: 'smooth' }); } taps = 0; }, 500);
   },
-  auth() { openSheet({ type: 'auth', mode: ls.get('omega_had_account', false) ? 'in' : 'up' }); },
+  auth() { openSheet({ type: 'auth', mode: ls.get('omega_had_account', false) ? 'in' : 'up', back: S.sheet && S.sheet.type === 'ai' ? 'ai' : null }); },
   authMode(el) { S.sheet.mode = el.dataset.v; renderSheet(); },
   staffSetup() { openSheet({ type: 'staff', mode: 'up' }); },
   staffMode(el) { S.sheet.mode = el.dataset.v; renderSheet(); },
@@ -1494,7 +1521,7 @@ const A = {
   cq(el) {
     const c = S.cart.find(x => x.key === el.dataset.key); if (!c) return;
     c.qty += +el.dataset.d; if (c.qty <= 0) S.cart = S.cart.filter(x => x !== c);
-    saveCart(); renderMain();
+    saveCart(); renderMain(); if (S.sheet && S.sheet.type === 'ai') renderSheet();
   },
   mode(el) { S.orderMode = el.dataset.v; renderMain(); },
   catering() { S.tab = 'order'; S.orderMode = 'catering'; renderMain(); window.scrollTo(0, 0); },
@@ -1586,6 +1613,7 @@ const F = {
     if ((res.not_found || []).length) S.aiChat.push({ who: 'ai warn', t: res.not_found.join(' · ') });
     S.aiSaid.push(text);
     renderMain();
+    if (S.sheet && S.sheet.type === 'ai') { renderSheet(); const b = document.querySelector('.sheet .bubs'); if (b) b.scrollTop = b.scrollHeight; }
   },
   async custSearch(fd) { S.custQ = String(fd.get('q') || '').trim(); await searchCustomers(); },
   async checkin(fd) {
@@ -1620,7 +1648,8 @@ const F = {
     if (form.dataset.mode === 'up') await api.signUpPhone(String(fd.get('name')).trim(), d, fd.get('pw'));
     else await api.signIn(phoneEmail(d), fd.get('pw'), 'customer');
     ls.set('omega_had_account', true);
-    closeSheet(); await setUser(await api.getSession());
+    const back = S.sheet && S.sheet.back; closeSheet(); await setUser(await api.getSession());
+    if (back === 'ai') openSheet({ type: 'ai' });
     toast(S.cart.length && S.tab === 'order' ? 'You’re in — you can send your order now.' : 'You’re signed in 👋');
   },
   async staff(fd, form) {
@@ -1750,7 +1779,7 @@ const C = {
     const c = S.cart.find(x => x.key === el.dataset.key); if (!c || !el.value) return;
     c.option = el.value; c.key = [c.k, c.id, c.option, c.note || ''].join('|');
     const dup = S.cart.find(x => x !== c && x.key === c.key); if (dup) { dup.qty += c.qty; S.cart = S.cart.filter(x => x !== c); }
-    saveCart(); renderMain();
+    saveCart(); renderMain(); if (S.sheet && S.sheet.type === 'ai') renderSheet();
   },
   async progActive(el) { try { await api.save('reward_programs', { id: +el.dataset.id, active: el.checked }); await refreshPublic(); } catch (e) { toast(e.message); } },
   progKind(el) { el.form.dataset.kind = el.value; },
